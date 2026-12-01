@@ -1,0 +1,65 @@
+package es.nexus360.audio;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.*;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.media.AudioManager;
+import android.media.Spatializer;
+import android.net.Uri;
+import android.os.*;
+import android.view.*;
+import android.widget.*;
+
+public class MainActivity extends Activity {
+    private final int BG = 0xff10111a, CARD = 0xff1d2030, ACCENT = 0xffb8a0ff, MUTED = 0xffc7c9d6;
+    private TextView status, levelText;
+    private int selected = 0, level = 50;
+    private Button[] modes = new Button[4];
+    private final BroadcastReceiver receiver = new BroadcastReceiver() { @Override public void onReceive(Context c, Intent i) { refresh(); }};
+    private int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
+    private GradientDrawable bg(int color, int radius) { GradientDrawable d = new GradientDrawable(); d.setColor(color); d.setCornerRadius(dp(radius)); return d; }
+    private TextView text(String s, int sp, int color, boolean bold) { TextView t = new TextView(this); t.setText(s); t.setTextSize(sp); t.setTextColor(color); if(bold)t.setTypeface(Typeface.DEFAULT, Typeface.BOLD); return t; }
+    private void add(LinearLayout l, View v, int top) { LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1,-2); p.topMargin=dp(top); l.addView(v,p); }
+    private Button button(String s) { Button b=new Button(this); b.setText(s); b.setAllCaps(false); b.setTextSize(17); b.setMinHeight(dp(54)); b.setTextColor(Color.WHITE); b.setBackground(bg(CARD,14)); return b; }
+    @Override public void onCreate(Bundle b) {
+        super.onCreate(b);
+        getWindow().getDecorView().setSystemUiVisibility(0);
+        ScrollView scroll = new ScrollView(this); scroll.setFillViewport(true); scroll.setBackgroundColor(BG);
+        LinearLayout root = new LinearLayout(this); root.setOrientation(1); root.setPadding(dp(20),dp(40),dp(20),dp(32)); scroll.addView(root); setContentView(scroll);
+        add(root,text("NEXUS 360",34,Color.WHITE,true),0);
+        add(root,text("SPATIAL AUDIO LAB  /  V0.1",14,ACCENT,true),4);
+        add(root,text("Prueba de efectos de Android con auriculares Bluetooth. No captura ni descarga audio.",16,MUTED,false),16);
+        add(root,text("Selecciona un modo",19,Color.WHITE,true),24);
+        String[] names={"Audio original · A/B", "360 virtual", "Ultra Bass", "360 + Bass"};
+        for(int i=0;i<4;i++){ final int m=i; modes[i]=button(names[i]); add(root,modes[i],9); modes[i].setOnClickListener(v -> {selected=m; apply();}); }
+        levelText=text("Intensidad: 50%",17,Color.WHITE,true); add(root,levelText,20);
+        SeekBar seek=new SeekBar(this); seek.setMax(100); seek.setProgress(level); add(root,seek,4);
+        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onProgressChanged(SeekBar s,int p,boolean u){level=p; levelText.setText("Intensidad: "+p+"%");} public void onStartTrackingTouch(SeekBar s){} public void onStopTrackingTouch(SeekBar s){if(EffectsService.running)apply();}});
+        add(root,text("Diagnóstico del dispositivo",19,Color.WHITE,true),20);
+        status=text("",16,MUTED,false); status.setPadding(dp(16),dp(16),dp(16),dp(16)); status.setTextIsSelectable(true); status.setBackground(bg(CARD,14)); add(root,status,8);
+        Button yt=button("Abrir YouTube"); add(root,yt,16); yt.setOnClickListener(v -> {try {startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://www.youtube.com/")));}catch(ActivityNotFoundException e){Toast.makeText(this,"Abre YouTube manualmente",Toast.LENGTH_LONG).show();}});
+        Button copy=button("Copiar diagnóstico"); add(root,copy,9); copy.setOnClickListener(v -> {((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("NEXUS 360",status.getText())); Toast.makeText(this,"Diagnóstico copiado",Toast.LENGTH_SHORT).show();});
+        Button stop=button("Detener y liberar efectos"); add(root,stop,9); stop.setOnClickListener(v -> {stopService(new Intent(this,EffectsService.class)); selected=0; refresh();});
+        add(root,text("Prueba A/B: reproduce una canción a volumen moderado, alterna Audio original y 360 virtual, y escucha el mismo fragmento. Si no cambia, la ruta global no funciona en esa configuración.",15,MUTED,false),20);
+        if(Build.VERSION.SDK_INT>=33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},10);
+        refresh();
+    }
+    private void apply(){
+        try { startForegroundService(new Intent(this,EffectsService.class).putExtra(EffectsService.MODE,selected).putExtra(EffectsService.LEVEL,level)); }
+        catch(RuntimeException e){ Toast.makeText(this,"No se pudo iniciar: "+e.getClass().getSimpleName(),Toast.LENGTH_LONG).show(); }
+        refresh();
+    }
+    private String platform(){
+        String s=Build.MANUFACTURER+" "+Build.MODEL+" · Android "+Build.VERSION.RELEASE;
+        if(Build.VERSION.SDK_INT>=32){try{Spatializer sp=getSystemService(AudioManager.class).getSpatializer();s+="\nAudio espacial del sistema: "+(sp.isAvailable()?"disponible":"no disponible")+", "+(sp.isEnabled()?"habilitado":"deshabilitado");}catch(RuntimeException ignored){s+="\nAudio espacial: no consultable";}}
+        return s;
+    }
+    private void refresh(){ if(status==null)return; status.setText(platform()+"\n\n"+EffectsService.report); for(int i=0;i<4;i++){boolean active=EffectsService.running&&selected==i;modes[i].setBackground(bg(active?ACCENT:CARD,14));modes[i].setTextColor(active?BG:Color.WHITE);} }
+    @Override protected void onStart(){super.onStart(); if(Build.VERSION.SDK_INT>=33)registerReceiver(receiver,new IntentFilter(EffectsService.REPORT),Context.RECEIVER_NOT_EXPORTED);else registerReceiver(receiver,new IntentFilter(EffectsService.REPORT)); refresh();}
+    @Override protected void onStop(){unregisterReceiver(receiver);super.onStop();}
+    @Override protected void onResume(){super.onResume();refresh();}
+}
