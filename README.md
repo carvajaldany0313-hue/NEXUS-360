@@ -1,9 +1,6 @@
-# NEXUS 360 — 0.1 experimental
+# NEXUS 360 — 0.2 experimental
 
-Prueba Android sin root, servidor ni captura de audio. Usa Virtualizer y BassBoost mediante la sesión global 0. No es Sony 360 Reality Audio. Android puede aceptar efectos sin aplicarlos a YouTube o Bluetooth.
-
-## Prueba
-Conecta auriculares, escucha a volumen moderado, alterna audio original y 360 virtual durante el mismo fragmento de YouTube. Copia el diagnóstico y detén el servicio al finalizar. La aceptación del efecto no garantiza un cambio audible.
+Reproductor DSP local basado en Web Audio dentro de Android WebView. Incluye selección de MP3/WAV, demostración original, comparación A/B, expansión estéreo, paneo 8D, reverberación, filtro de graves y medidor RMS. Procesa archivos locales sin red. No es HRTF ni Sony 360 Reality Audio. El modo externo de la V0.1 sigue disponible, pero no se ha demostrado que modifique YouTube. Para la prueba local, desactiva temporalmente los efectos de Samsung y usa un volumen moderado.
 
 ## Compilación
-Android SDK 35, JDK 17 y Gradle 8.9. Ejecuta `gradle :app:assembleDebug`. APK de depuración, no para publicación. El workflow de Actions genera el artefacto APK.
+Android SDK 35, JDK 17 y Gradle 8.9. `gradle :app:assembleDebug`. APK de depuración. Las claves de depuración pueden variar entre ejecuciones CI; Android podría rechazar una actualización firmada con otra clave.
