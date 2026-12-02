@@ -2,6 +2,6 @@ plugins { id 'com.android.application' }
 android {
  namespace 'es.nexus360.audio'
  compileSdk 35
- defaultConfig { applicationId 'es.nexus360.audio'; minSdk 26; targetSdk 35; versionCode 1; versionName '0.1-experimental' }
+ defaultConfig { applicationId 'es.nexus360.audio'; minSdk 26; targetSdk 35; versionCode 2; versionName '0.2-experimental' }
  compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }
