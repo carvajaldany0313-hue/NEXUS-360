@@ -13,7 +13,7 @@ public class AmbientService extends Service {
     static volatile int level=25;
     static volatile boolean voice=false;
     private static final String CHANNEL="nexus_ambient";
-    private volatile boolean stopping;
+    private volatile boolean stopping, routeConfirmed;
     private volatile AudioRecord recorder;
     private volatile AudioTrack player;
     private Thread worker;
@@ -101,18 +101,22 @@ public class AmbientService extends Service {
             t.setVolume(0f);
             final AudioTrack track=t;
             t.addOnRoutingChangedListener(router->{
-                if(!headphones(track.getRoutedDevice()) && !stopping)halt("Ruta de auriculares perdida. Ambiente detenido.");
+                if(routeConfirmed && !headphones(track.getRoutedDevice()) && !stopping)halt("Ruta de auriculares perdida. Ambiente detenido.");
             },main);
             if(stopping)return;
-            r.startRecording();t.play();
+            r.startRecording();
+            if(r.getRecordingState()!=AudioRecord.RECORDSTATE_RECORDING)throw new IllegalStateException("El micrófono no inició.");
+            t.play();
             short[] samples=new short[480], silence=new short[480];
             long deadline=SystemClock.elapsedRealtime()+1500;
             while(!stopping && (!headphones(t.getRoutedDevice())||r.getRoutedDevice()==null)){
                 if(SystemClock.elapsedRealtime()>deadline)throw new IllegalStateException("No se confirmó la ruta de audio.");
-                t.write(silence,0,silence.length); 
+                if(t.write(silence,0,silence.length)<0)throw new IllegalStateException("No se pudo preparar la salida."); 
             }
             if(stopping)return;
             if(r.getRoutedDevice().getType()!=AudioDeviceInfo.TYPE_BUILTIN_MIC)throw new IllegalStateException("No se confirmó el micrófono del móvil.");
+            routeConfirmed=true;
+            if(stopping || !headphones(t.getRoutedDevice()))return;
             t.setVolume(1f);
             publish("Activo · "+(voice?"Voces":"Ambiente")+" · "+level+"% · micrófono del móvil");
             float previous=0f,hp=0f,low=0f,gain=0f;
@@ -139,7 +143,7 @@ public class AmbientService extends Service {
                 int written=t.write(samples,0,n);
                 if(written<0&&!stopping)throw new IllegalStateException("Reproducción interrumpida ("+written+").");
             }
-        }catch(RuntimeException e){if(!stopping)failure="Ambiente detenido: "+e.getMessage();}
+        }catch(RuntimeException e){if(!stopping)failure="Ambiente detenido: "+(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage());}
         finally{
             stopping=true;
             if(t!=null){try{t.setVolume(0f);t.stop();}catch(RuntimeException ignored){}try{t.release();}catch(RuntimeException ignored){}}
