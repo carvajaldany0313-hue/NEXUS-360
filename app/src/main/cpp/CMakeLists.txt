@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(nexusrealtime LANGUAGES CXX)
+add_library(nexusrealtime SHARED realtime.cpp)
+target_compile_features(nexusrealtime PRIVATE cxx_std_17)
+target_compile_options(nexusrealtime PRIVATE -Wall -Wextra -O2)
+target_link_libraries(nexusrealtime PRIVATE aaudio dl)

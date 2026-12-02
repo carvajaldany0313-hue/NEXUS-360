@@ -7,13 +7,14 @@ import android.media.*;
 import android.os.*;
 
 public class AmbientService extends Service {
-    public static final String REPORT="es.nexus360.audio.AMBIENT_REPORT", LEVEL="level", VOICE="voice", LIVE="live", STOP="stop";
+    public static final String REPORT="es.nexus360.audio.AMBIENT_REPORT", LEVEL="level", VOICE="voice", LIVE="live", REALTIME="realtime", STOP="stop";
     static volatile String report="Ambiente desactivado.";
     static volatile boolean running=false;
     static volatile int level=25;
     static volatile boolean voice=true;
     static volatile boolean live=false;
-    private boolean communication;
+    static volatile boolean realtime=false;
+    private boolean communication, nativeMode;
     private volatile int chosenOutput=-1;
     private static final String CHANNEL="nexus_ambient";
     private volatile boolean stopping, routeConfirmed;
@@ -24,7 +25,7 @@ public class AmbientService extends Service {
     private final Handler main=new Handler(Looper.getMainLooper());
     private volatile String failure;
     private volatile String audioInfo="";
-    private String activeReport(){return "Activo · "+(voice?"Voces reforzadas":"Ambiente")+" · "+level+"% · "+(communication?"micrófono Bluetooth · Live":"micrófono del móvil")+audioInfo;}
+    private String activeReport(){return "Activo · "+(voice?"Voces reforzadas":"Ambiente")+" · "+level+"% · "+(nativeMode?"NEXUS REALTIME · Bluetooth":communication?"micrófono Bluetooth · Live":"micrófono del móvil")+audioInfo;}
     private final AudioDeviceCallback devices=new AudioDeviceCallback(){
         @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] removed){
             for(AudioDeviceInfo d:removed) if(d.getId()==chosenOutput){halt("Auriculares desconectados. Ambiente detenido.");break;}
@@ -61,9 +62,10 @@ public class AmbientService extends Service {
     @Override public int onStartCommand(Intent intent,int flags,int id){
         if(intent==null || STOP.equals(intent.getAction())){halt("Ambiente desactivado.");return START_NOT_STICKY;}
         if(stopping)return START_NOT_STICKY;
-        boolean requestedLive=intent.getBooleanExtra(LIVE,false);
-        if(worker!=null && requestedLive!=communication){publish("Detén ambiente antes de cambiar de ruta.");return START_NOT_STICKY;}
-        if(worker==null){communication=requestedLive;live=communication;}
+        boolean requestedNative=intent.getBooleanExtra(REALTIME,false);
+        boolean requestedLive=requestedNative||intent.getBooleanExtra(LIVE,false);
+        if(worker!=null && (requestedLive!=communication||requestedNative!=nativeMode)){publish("Detén ambiente antes de cambiar de ruta.");return START_NOT_STICKY;}
+        if(worker==null){communication=requestedLive;live=communication;nativeMode=requestedNative;realtime=nativeMode;}
         level=Math.max(0,Math.min(100,intent.getIntExtra(LEVEL,25)));
         voice=communication||intent.getBooleanExtra(VOICE,true);
         try{
@@ -117,6 +119,7 @@ public class AmbientService extends Service {
                 if(mic==null)throw new IllegalStateException("No se encontró el micrófono del móvil.");
             }
             chosenOutput=out.getId();
+            if(nativeMode){streamNative(out);return;}
             final int rate=48000;
             int rb=AudioRecord.getMinBufferSize(rate,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);
             int tb=AudioTrack.getMinBufferSize(rate,AudioFormat.CHANNEL_OUT_MONO,AudioFormat.ENCODING_PCM_16BIT);
@@ -238,9 +241,68 @@ public class AmbientService extends Service {
             if(r!=null){try{r.stop();}catch(RuntimeException ignored){}try{r.release();}catch(RuntimeException ignored){}}
             if(modeRequested){try{if(Build.VERSION.SDK_INT>=31)manager.clearCommunicationDevice();manager.setMode(AudioManager.MODE_NORMAL);}catch(RuntimeException ignored){}}
             if(focus!=null)try{manager.abandonAudioFocusRequest(focus);}catch(RuntimeException ignored){}
-            player=null;recorder=null;running=false;live=false;
+            player=null;recorder=null;running=false;live=false;realtime=false;
             main.post(()->{publish(failure==null?"Ambiente desactivado.":failure);stopSelf();});
         }
+    }
+    private boolean headsetInputId(int id){
+        if(id<=0)return false;
+        for(AudioDeviceInfo d:manager.getDevices(AudioManager.GET_DEVICES_INPUTS))
+            if(d.getId()==id&&callHeadset(d))return true;
+        return false;
+    }
+    private void streamNative(AudioDeviceInfo out){
+        long handle=0;
+        try{
+            if(!RealtimeEngine.available())throw new IllegalStateException("Motor nativo no disponible. Usa Live Hearing.");
+            // Allow the communication policy to settle before opening the native streams.
+            long deadline=SystemClock.elapsedRealtime()+4000;
+            int input=0;
+            while(!stopping&&SystemClock.elapsedRealtime()<deadline){
+                AudioDeviceInfo selected=manager.getCommunicationDevice();
+                if(selected!=null&&selected.getId()==out.getId()){
+                    for(AudioDeviceInfo d:manager.getDevices(AudioManager.GET_DEVICES_INPUTS)){
+                        if(callHeadset(d)){input=d.getId();break;}
+                    }
+                    if(input>0)break;
+                }
+                SystemClock.sleep(20);
+            }
+            if(stopping)return;
+            handle=RealtimeEngine.open(out.getId(),input);
+            if(handle==0)throw new IllegalStateException("AAudio no pudo abrir audio Bluetooth dúplex. Prueba Live Hearing.");
+            deadline=SystemClock.elapsedRealtime()+4000;
+            boolean approved=false;
+            while(!stopping&&SystemClock.elapsedRealtime()<deadline){
+                int[] s=RealtimeEngine.stats(handle);
+                if(s[0]<0)throw new IllegalStateException("AAudio desconectado ("+s[0]+").");
+                AudioDeviceInfo selected=manager.getCommunicationDevice();
+                if(s[1]==out.getId()&&headsetInputId(s[2])&&selected!=null&&selected.getId()==out.getId()){
+                    RealtimeEngine.enable(handle,s[1],s[2],level);
+                    approved=true;break;
+                }
+                SystemClock.sleep(20);
+            }
+            if(stopping)return;
+            if(!approved)throw new IllegalStateException("No se confirmó la ruta nativa AirPods. Usa Live Hearing.");
+            long nextReport=0;
+            int xruns=-1;
+            while(!stopping){
+                int[] s=RealtimeEngine.stats(handle);
+                AudioDeviceInfo selected=manager.getCommunicationDevice();
+                if(s[0]<0||s[1]!=out.getId()||!headsetInputId(s[2])||selected==null||selected.getId()!=out.getId()||manager.getMode()!=AudioManager.MODE_IN_COMMUNICATION)
+                    throw new IllegalStateException("Ruta nativa Bluetooth perdida.");
+                RealtimeEngine.setLevel(handle,level);
+                long now=SystemClock.elapsedRealtime();
+                if(now>=nextReport){
+                    if(xruns>=0&&s[6]>xruns)RealtimeEngine.relaxBuffer(handle);
+                    xruns=s[6];
+                    audioInfo=" · "+s[3]+" Hz · salida "+Math.round(s[4]*1000f/Math.max(1,s[3]))+" ms · "+(s[7]==12?"baja latencia aceptada":"modo normal de Android")+" · cortes "+s[6]+" · bloques incompletos "+s[8]+" (búfer, no latencia total)";
+                    publish(activeReport());nextReport=now+1500;
+                }
+                SystemClock.sleep(20);
+            }
+        }finally{if(handle!=0)RealtimeEngine.close(handle);}
     }
     @Override public void onDestroy(){
         stopping=true;running=false;
