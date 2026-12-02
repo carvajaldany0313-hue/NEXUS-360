@@ -7,11 +7,14 @@ import android.media.*;
 import android.os.*;
 
 public class AmbientService extends Service {
-    public static final String REPORT="es.nexus360.audio.AMBIENT_REPORT", LEVEL="level", VOICE="voice", STOP="stop";
+    public static final String REPORT="es.nexus360.audio.AMBIENT_REPORT", LEVEL="level", VOICE="voice", LIVE="live", STOP="stop";
     static volatile String report="Ambiente desactivado.";
     static volatile boolean running=false;
     static volatile int level=25;
     static volatile boolean voice=true;
+    static volatile boolean live=false;
+    private boolean communication;
+    private volatile int chosenOutput=-1;
     private static final String CHANNEL="nexus_ambient";
     private volatile boolean stopping, routeConfirmed;
     private volatile AudioRecord recorder;
@@ -21,10 +24,10 @@ public class AmbientService extends Service {
     private final Handler main=new Handler(Looper.getMainLooper());
     private volatile String failure;
     private volatile String audioInfo="";
-    private String activeReport(){return "Activo · "+(voice?"Voces reforzadas":"Ambiente")+" · "+level+"% · micrófono del móvil"+audioInfo;}
+    private String activeReport(){return "Activo · "+(voice?"Voces reforzadas":"Ambiente")+" · "+level+"% · "+(communication?"micrófono Bluetooth · Live":"micrófono del móvil")+audioInfo;}
     private final AudioDeviceCallback devices=new AudioDeviceCallback(){
         @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] removed){
-            for(AudioDeviceInfo d:removed) if(headphones(d)){halt("Auriculares desconectados. Ambiente detenido.");break;}
+            for(AudioDeviceInfo d:removed) if(d.getId()==chosenOutput){halt("Auriculares desconectados. Ambiente detenido.");break;}
         }
     };
     private static boolean headphones(AudioDeviceInfo d){
@@ -34,6 +37,12 @@ public class AmbientService extends Service {
             t==AudioDeviceInfo.TYPE_WIRED_HEADSET || t==AudioDeviceInfo.TYPE_USB_HEADSET ||
             (Build.VERSION.SDK_INT>=31 && (t==AudioDeviceInfo.TYPE_BLE_HEADSET));
     }
+    private static boolean callHeadset(AudioDeviceInfo d){
+        return d!=null && (d.getType()==AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+            (Build.VERSION.SDK_INT>=31 && d.getType()==AudioDeviceInfo.TYPE_BLE_HEADSET));
+    }
+    private boolean validOutput(AudioDeviceInfo d){return communication?callHeadset(d):headphones(d);}
+    private boolean validInput(AudioDeviceInfo d){return communication?callHeadset(d):d!=null&&d.getType()==AudioDeviceInfo.TYPE_BUILTIN_MIC;}
     private AudioDeviceInfo output(){
         for(AudioDeviceInfo d:manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS))if(headphones(d))return d;
         return null;
@@ -52,8 +61,11 @@ public class AmbientService extends Service {
     @Override public int onStartCommand(Intent intent,int flags,int id){
         if(intent==null || STOP.equals(intent.getAction())){halt("Ambiente desactivado.");return START_NOT_STICKY;}
         if(stopping)return START_NOT_STICKY;
+        boolean requestedLive=intent.getBooleanExtra(LIVE,false);
+        if(worker!=null && requestedLive!=communication){publish("Detén ambiente antes de cambiar de ruta.");return START_NOT_STICKY;}
+        if(worker==null){communication=requestedLive;live=communication;}
         level=Math.max(0,Math.min(100,intent.getIntExtra(LEVEL,25)));
-        voice=intent.getBooleanExtra(VOICE,true);
+        voice=communication||intent.getBooleanExtra(VOICE,true);
         try{
             if(Build.VERSION.SDK_INT>=29)startForeground(361,notification(),ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
             else startForeground(361,notification());
@@ -82,43 +94,62 @@ public class AmbientService extends Service {
     }
     private void stream(){
         AudioRecord r=null;AudioTrack t=null;
+        AudioFocusRequest focus=null;
+        boolean modeRequested=false;
         try{
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO);
-            AudioDeviceInfo out=output(), mic=microphone();
-            if(out==null)throw new IllegalStateException("Conecta auriculares compatibles.");
-            if(mic==null)throw new IllegalStateException("No se encontró el micrófono del móvil.");
+            AudioDeviceInfo out=null, mic=null;
+            AudioAttributes attrs=new AudioAttributes.Builder().setUsage(communication?AudioAttributes.USAGE_VOICE_COMMUNICATION:AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build();
+            if(communication){
+                if(Build.VERSION.SDK_INT<31)throw new IllegalStateException("Live requiere Android 12 o superior.");
+                if(manager.getMode()!=AudioManager.MODE_NORMAL)throw new IllegalStateException("Finaliza la llamada u otra sesión de comunicación.");
+                for(AudioDeviceInfo d:manager.getAvailableCommunicationDevices())if(callHeadset(d)){out=d;break;}
+                if(out==null)throw new IllegalStateException("No hay auriculares Bluetooth con perfil de llamadas disponible.");
+                focus=new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT).setAudioAttributes(attrs)
+                    .setOnAudioFocusChangeListener(change->{if(change<0&&!stopping)halt("Live detenido por otra sesión de audio.");},main).build();
+                if(manager.requestAudioFocus(focus)!=AudioManager.AUDIOFOCUS_REQUEST_GRANTED)throw new IllegalStateException("Otra aplicación utiliza el audio.");
+                if(stopping)return;
+                manager.setMode(AudioManager.MODE_IN_COMMUNICATION);modeRequested=true;
+                if(!manager.setCommunicationDevice(out))throw new IllegalStateException("Android rechazó el perfil de llamadas.");
+            }else{
+                out=output();mic=microphone();
+                if(out==null)throw new IllegalStateException("Conecta auriculares compatibles.");
+                if(mic==null)throw new IllegalStateException("No se encontró el micrófono del móvil.");
+            }
+            chosenOutput=out.getId();
             final int rate=48000;
             int rb=AudioRecord.getMinBufferSize(rate,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT);
             int tb=AudioTrack.getMinBufferSize(rate,AudioFormat.CHANNEL_OUT_MONO,AudioFormat.ENCODING_PCM_16BIT);
             if(rb<=0||tb<=0)throw new IllegalStateException("Formato de audio no compatible.");
-            r=new AudioRecord.Builder().setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+            r=new AudioRecord.Builder().setAudioSource(communication?MediaRecorder.AudioSource.VOICE_COMMUNICATION:MediaRecorder.AudioSource.VOICE_RECOGNITION)
                 .setAudioFormat(new AudioFormat.Builder().setSampleRate(rate).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_IN_MONO).build())
                 .setBufferSizeInBytes(Math.max(rb,1920)).build();
-            t=new AudioTrack.Builder().setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            t=new AudioTrack.Builder().setAudioAttributes(attrs)
                 .setAudioFormat(new AudioFormat.Builder().setSampleRate(rate).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
                 .setBufferSizeInBytes(Math.max(tb,1920)).setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY).setTransferMode(AudioTrack.MODE_STREAM).build();
             recorder=r;player=t;
             if(r.getState()!=AudioRecord.STATE_INITIALIZED||t.getState()!=AudioTrack.STATE_INITIALIZED)throw new IllegalStateException("No se pudo inicializar audio.");
-            if(!r.setPreferredDevice(mic)||!t.setPreferredDevice(out))throw new IllegalStateException("Android rechazó la ruta de audio.");
+            if(!communication&&(!r.setPreferredDevice(mic)||!t.setPreferredDevice(out)))throw new IllegalStateException("Android rechazó la ruta de audio.");
             t.setVolume(0f);
             final AudioTrack track=t;
             t.addOnRoutingChangedListener(router->{
-                if(routeConfirmed && !headphones(track.getRoutedDevice()) && !stopping)halt("Ruta de auriculares perdida. Ambiente detenido.");
+                if(routeConfirmed && !validOutput(track.getRoutedDevice()) && !stopping)halt("Ruta de auriculares perdida. Ambiente detenido.");
             },main);
             if(stopping)return;
             r.startRecording();
             if(r.getRecordingState()!=AudioRecord.RECORDSTATE_RECORDING)throw new IllegalStateException("El micrófono no inició.");
             t.play();
             short[] samples=new short[240], silence=new short[240];
-            long deadline=SystemClock.elapsedRealtime()+1500;
-            while(!stopping && (!headphones(t.getRoutedDevice())||r.getRoutedDevice()==null)){
-                if(SystemClock.elapsedRealtime()>deadline)throw new IllegalStateException("No se confirmó la ruta de audio.");
-                if(t.write(silence,0,silence.length)<0)throw new IllegalStateException("No se pudo preparar la salida."); 
+            long deadline=SystemClock.elapsedRealtime()+(communication?5000:1500);
+            while(!stopping && (!validOutput(t.getRoutedDevice())||!validInput(r.getRoutedDevice()))){
+                if(SystemClock.elapsedRealtime()>deadline)throw new IllegalStateException("No se confirmó entrada y salida "+(communication?"Bluetooth. Prueba ambiente inteligente.":"de audio."));
+                if(t.write(silence,0,silence.length,AudioTrack.WRITE_NON_BLOCKING)<0)throw new IllegalStateException("No se pudo preparar la salida.");
+                r.read(samples,0,samples.length,AudioRecord.READ_NON_BLOCKING);
+                SystemClock.sleep(5);
             }
             if(stopping)return;
-            if(r.getRoutedDevice().getType()!=AudioDeviceInfo.TYPE_BUILTIN_MIC)throw new IllegalStateException("No se confirmó el micrófono del móvil.");
             routeConfirmed=true;
-            if(stopping || !headphones(t.getRoutedDevice()))return;
+            if(stopping || !validOutput(t.getRoutedDevice()))return;
             // Do not play microphone frames accumulated while Bluetooth was connecting.
             int drainLimit=Math.min(100,(r.getBufferSizeInFrames()+samples.length-1)/samples.length+2);
             for(int i=0;i<drainLimit&&!stopping;i++){
@@ -132,7 +163,7 @@ public class AmbientService extends Service {
             int underruns=t.getUnderrunCount();
             long nextCheck=SystemClock.elapsedRealtime()+1500;
             audioInfo=" · búfer salida "+Math.round(t.getBufferSizeInFrames()*1000f/rate)+" ms (no es latencia total)";
-            if(stopping || !headphones(t.getRoutedDevice()))return;
+            if(stopping || !validOutput(t.getRoutedDevice()))return;
             t.setVolume(1f);
             publish(activeReport());
             float previous=0f,hp=0f,voiceHp=0f,voiceLow=0f,presenceLow=0f,gain=0f;
@@ -143,7 +174,7 @@ public class AmbientService extends Service {
                 if(stopping)break;
                 if(n<=0)throw new IllegalStateException("Captura interrumpida ("+n+").");
                 AudioDeviceInfo in=r.getRoutedDevice();
-                if(!headphones(t.getRoutedDevice())||in==null||in.getType()!=AudioDeviceInfo.TYPE_BUILTIN_MIC)
+                if(!validOutput(t.getRoutedDevice())||!validInput(in)||(communication&&manager.getMode()!=AudioManager.MODE_IN_COMMUNICATION))
                     throw new IllegalStateException("Ruta de audio modificada.");
                 // Continuous filters and a slowly adapting noise estimate; no sample-by-sample gate.
                 float energy=0f;
@@ -165,7 +196,7 @@ public class AmbientService extends Service {
                 // Up to 3.9 dB more speech gain than v0.5 at the same slider setting.
                 // Use a fast attack and slower release to soften louder syllables.
                 speechEnvelope+=(rms>speechEnvelope?0.35f:0.035f)*(rms-speechEnvelope);
-                float speechGain=2.5f/(1f+8.0f*Math.max(0f,speechEnvelope-0.025f));
+                float speechGain=(communication?3.2f:2.5f)/(1f+8.0f*Math.max(0f,speechEnvelope-0.025f));
                 float target=level/100f*0.65f;
                 float mixTarget=voice?1f:0f;
                 for(int i=0;i<n;i++){
@@ -205,7 +236,9 @@ public class AmbientService extends Service {
             stopping=true;
             if(t!=null){try{t.setVolume(0f);t.stop();}catch(RuntimeException ignored){}try{t.release();}catch(RuntimeException ignored){}}
             if(r!=null){try{r.stop();}catch(RuntimeException ignored){}try{r.release();}catch(RuntimeException ignored){}}
-            player=null;recorder=null;running=false;
+            if(modeRequested){try{if(Build.VERSION.SDK_INT>=31)manager.clearCommunicationDevice();manager.setMode(AudioManager.MODE_NORMAL);}catch(RuntimeException ignored){}}
+            if(focus!=null)try{manager.abandonAudioFocusRequest(focus);}catch(RuntimeException ignored){}
+            player=null;recorder=null;running=false;live=false;
             main.post(()->{publish(failure==null?"Ambiente desactivado.":failure);stopSelf();});
         }
     }
