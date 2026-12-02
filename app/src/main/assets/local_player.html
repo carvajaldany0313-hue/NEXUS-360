@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NEXUS 360 DSP</title>
+<style>
+*{box-sizing:border-box}body{margin:0;padding:20px;background:#10111a;color:#fff;font:17px system-ui}h1{font-size:30px;margin:0}small,p{color:#c7c9d6;line-height:1.5}button,label.pick{display:block;width:100%;margin:9px 0;padding:16px;border:0;border-radius:14px;background:#25283a;color:white;font:600 17px system-ui;text-align:center}button.active,label.pick{background:#b8a0ff;color:#10111a}button:disabled{opacity:.5}input[type=range]{width:100%;accent-color:#b8a0ff}input[type=file]{position:absolute;width:1px;height:1px;opacity:0}audio{width:100%;margin:12px 0}.card{background:#1d2030;border-radius:16px;padding:16px;margin:16px 0}#status{white-space:pre-wrap;overflow-wrap:anywhere}#orb{width:116px;height:116px;border:2px solid #b8a0ff;border-radius:50%;margin:22px auto;position:relative;background:radial-gradient(#38265c,#181927)}#dot{position:absolute;width:17px;height:17px;border-radius:50%;background:#dfd3ff;left:48px;top:48px}#orb:after{content:'♪';position:absolute;inset:37px;text-align:center;font-size:30px}h2{font-size:20px}.meter{height:7px;background:#34374a;border-radius:8px;overflow:hidden}.meter div{height:100%;background:#b8a0ff;width:0}button:focus-visible,label:focus-within{outline:3px solid white}
+</style>
+<h1>NEXUS 360</h1><small>V0.2 · MOTOR DSP LOCAL</small>
+<p>Procesamiento directo de archivos de audio. No modifica YouTube.</p>
+<div class="card">
+<label class="pick" for="file">Elegir canción MP3 / WAV</label><input id="file" type="file" accept="audio/*">
+<div id="name">Ningún archivo seleccionado</div>
+<button id="demo">Cargar demostración original</button>
+<audio id="audio" controls preload="metadata"></audio>
+<button id="start" disabled>Reproducir con motor DSP</button>
+</div>
+<div id="orb" aria-hidden="true"><div id="dot"></div></div>
+<h2>Modo acústico</h2>
+<div id="modes">
+<button data-mode="original" class="active">Original · A/B</button>
+<button data-mode="wide">360 Virtual · estéreo expandido</button>
+<button data-mode="orbit">8D · movimiento circular</button>
+<button data-mode="room">3D · profundidad</button>
+<button data-mode="bass">Ultra Bass</button>
+</div>
+<div class="card"><label for="strength">Intensidad <strong id="strengthLabel">70%</strong></label><input id="strength" type="range" min="0" max="100" value="70"><label for="speed">Velocidad 8D</label><input id="speed" type="range" min="2" max="16" value="8"><small>Duración de una vuelta: <span id="seconds">8</span> segundos.</small></div>
+<div class="card"><h2>Diagnóstico DSP</h2><div class="meter"><div id="meter"></div></div><p id="status">Selecciona un archivo o la demostración.</p></div>
+<p>Usa volumen moderado. Para comparar, desactiva temporalmente Dolby Atmos y los efectos globales. El 360 virtual es una simulación, no una mezcla Sony 360 Reality Audio.</p>
+<script>
+'use strict';
+const $=id=>document.getElementById(id), audio=$('audio');
+let ctx,source,dry,wet,bass,wideL,wideR,orbit,room,roomGain,limiter,analyser,srcURL,mode='original',timer=0,phase=0,last=0;
+const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+function gain(v){const n=ctx.createGain();n.gain.value=v;return n}
+function set(n,v){n.setTargetAtTime(v,ctx.currentTime,.045)}
+function init(){
+ if(ctx)return;
+ ctx=new (window.AudioContext||window.webkitAudioContext)();
+ source=ctx.createMediaElementSource(audio);
+ dry=gain(.65);wet=gain(0);
+ limiter=ctx.createDynamicsCompressor();limiter.threshold.value=-5;limiter.knee.value=3;limiter.ratio.value=12;limiter.attack.value=.003;limiter.release.value=.15;
+ analyser=ctx.createAnalyser();analyser.fftSize=1024;
+ source.connect(dry);dry.connect(limiter);
+ const split=ctx.createChannelSplitter(2), merge=ctx.createChannelMerger(2);
+ source.connect(split);
+ // L' = (1+s)L - sR; R' = (1+s)R - sL.
+ const ll=gain(1),rr=gain(1);wideL=gain(0);wideR=gain(0);
+ split.connect(ll,0);split.connect(rr,1);split.connect(wideL,1);split.connect(wideR,0);
+ ll.connect(merge,0,0);wideL.connect(merge,0,0);rr.connect(merge,0,1);wideR.connect(merge,0,1);
+ const width=gain(0);merge.connect(width);width.connect(wet);
+ orbit=ctx.createStereoPanner();const orbitGain=gain(0);source.connect(orbit);orbit.connect(orbitGain);orbitGain.connect(wet);
+ room=ctx.createConvolver();room.normalize=true;
+ const len=Math.floor(ctx.sampleRate*.42),ir=ctx.createBuffer(2,len,ctx.sampleRate);
+ for(let c=0;c<2;c++){let d=ir.getChannelData(c);let seed=1234+c*9781;for(let i=0;i<len;i++){seed=(Math.imul(seed,1664525)+1013904223)|0;d[i]=((seed>>>0)/4294967296*2-1)*Math.pow(1-i/len,3)*.2;}d[Math.floor(ctx.sampleRate*(.027+c*.009))]+=.7;}
+ room.buffer=ir;roomGain=gain(0);source.connect(room);room.connect(roomGain);roomGain.connect(wet);
+ bass=ctx.createBiquadFilter();bass.type='lowshelf';bass.frequency.value=115;bass.gain.value=0;const bassGain=gain(0);source.connect(bass);bass.connect(bassGain);bassGain.connect(wet);
+ window.nodes={width,orbitGain,bassGain,ll,rr};
+ wet.connect(limiter);limiter.connect(analyser);analyser.connect(ctx.destination);
+ update();animate();
+}
+function update(){
+ if(!ctx)return;
+ const s=+$('strength').value/100, n=window.nodes;
+ set(dry.gain,.65);set(wet.gain,mode==='original'?0:.65);
+ set(n.width.gain,mode==='wide'?1:0);set(n.orbitGain.gain,mode==='orbit'?1:0);set(n.bassGain.gain,mode==='bass'?1:0);set(roomGain.gain,mode==='room'?s*.65:0);
+ if(mode==='wide'||mode==='orbit'||mode==='bass')set(dry.gain,0);
+ set(n.ll.gain,1+s*.45);set(n.rr.gain,1+s*.45);set(wideL.gain,-s*.45);set(wideR.gain,-s*.45);set(bass.gain.value===undefined?bass.frequency:bass.gain, s*9);
+ if(mode!=='orbit')set(orbit.pan,0);
+}
+function animate(t=0){
+ if(!ctx)return;let dt=last?Math.min(.1,(t-last)/1000):0;last=t;
+ if(mode==='orbit'&&!audio.paused){phase+=dt*2*Math.PI/+$('speed').value;orbit.pan.setTargetAtTime(Math.sin(phase)*(+$('strength').value/100)*.95,ctx.currentTime,.035)}
+ const angle=mode==='orbit'?phase:0;$('dot').style.transform='translate('+Math.sin(angle)*43+'px,'+(-Math.cos(angle)*43)+'px)';
+ const b=new Float32Array(analyser.fftSize);analyser.getFloatTimeDomainData(b);let sum=0;for(const x of b)sum+=x*x;
+ const rms=Math.sqrt(sum/b.length);$('meter').style.width=clamp(rms*220,0,100)+'%';
+ $('status').textContent=(audio.paused?'Pausado':'Reproduciendo')+' · '+mode+'\nMotor Web Audio: '+ctx.state+' · '+ctx.sampleRate+' Hz\nSeñal de salida RMS: '+(rms>0?(20*Math.log10(rms)).toFixed(1)+' dBFS':'silencio')+'\nProcesamiento de esta pista local exclusivamente.';
+ timer=requestAnimationFrame(animate);
+}
+function load(blob,name){audio.pause();if(srcURL)URL.revokeObjectURL(srcURL);srcURL=URL.createObjectURL(blob);audio.src=srcURL;$('name').textContent=name;$('start').disabled=false;$('status').textContent='Archivo listo. Pulsa Reproducir con motor DSP.';}
+$('file').onchange=e=>{const f=e.target.files[0];if(f)load(f,f.name)};
+$('demo').onclick=()=>{
+ const sr=22050,n=sr*24,buf=new ArrayBuffer(44+n*4),v=new DataView(buf);const str=(p,s)=>{for(let i=0;i<s.length;i++)v.setUint8(p+i,s.charCodeAt(i))};
+ str(0,'RIFF');v.setUint32(4,36+n*4,true);str(8,'WAVE');str(12,'fmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,2,true);v.setUint32(24,sr,true);v.setUint32(28,sr*4,true);v.setUint16(32,4,true);v.setUint16(34,16,true);str(36,'data');v.setUint32(40,n*4,true);
+ const notes=[220,261.63,329.63,293.66,196,246.94,293.66,261.63];let seed=7;
+ for(let i=0;i<n;i++){let t=i/sr,beat=t%.5,k=Math.floor(t*2),f=notes[k%8],env=Math.exp(-beat*5),kick=.23*Math.sin(2*Math.PI*(55*beat+12*(1-Math.exp(-beat*18))))*Math.exp(-beat*16);seed=(Math.imul(seed,1664525)+1013904223)|0;let hat=((seed>>>0)/4294967296*2-1)*Math.exp(-(t%.25)*45)*.045;let lo=.18*Math.sin(2*Math.PI*(f/2)*t)*env,mel=.18*Math.sin(2*Math.PI*f*t)*env,hi=.11*Math.sin(2*Math.PI*f*1.5*t)*env;let fade=Math.min(1,t*5,(24-t)*5);v.setInt16(44+i*4,Math.round(clamp((kick+lo+mel+hat+hi*.2)*fade,-1,1)*32767),true);v.setInt16(46+i*4,Math.round(clamp((kick+lo+mel*.2+hat+hi)*fade,-1,1)*32767),true);}
+ load(new Blob([buf],{type:'audio/wav'}),'Demostración original NEXUS · 24 s');
+};
+$('start').onclick=async()=>{try{init();await ctx.resume();await audio.play()}catch(e){$('status').textContent='Error: '+e.message}};
+audio.addEventListener('play',()=>{try{init();ctx.resume().catch(()=>{})}catch(e){$('status').textContent='Error DSP: '+e.message;audio.pause()}});
+audio.addEventListener('error',()=>{$('status').textContent='No se puede reproducir este archivo. Prueba MP3 o WAV.'});
+for(const b of document.querySelectorAll('[data-mode]'))b.onclick=()=>{mode=b.dataset.mode;for(const x of document.querySelectorAll('[data-mode]')){x.classList.toggle('active',x===b);x.setAttribute('aria-pressed',String(x===b))}update()};
+$('strength').oninput=()=>{$('strengthLabel').textContent=$('strength').value+'%';update()};$('speed').oninput=()=>{$('seconds').textContent=$('speed').value};
+window.addEventListener('pagehide',()=>{cancelAnimationFrame(timer);audio.pause();if(ctx)ctx.close();if(srcURL)URL.revokeObjectURL(srcURL)});
+</script></html>
