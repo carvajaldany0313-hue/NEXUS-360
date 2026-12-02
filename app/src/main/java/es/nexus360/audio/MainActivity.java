@@ -35,7 +35,7 @@ public class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this); scroll.setFillViewport(true); scroll.setBackgroundColor(BG);
         LinearLayout root = new LinearLayout(this); root.setOrientation(1); root.setPadding(dp(20),dp(40),dp(20),dp(32)); scroll.addView(root); setContentView(scroll);
         add(root,text("NEXUS 360",34,Color.WHITE,true),0);
-        add(root,text("SPATIAL AUDIO LAB  /  V0.5",14,ACCENT,true),4);
+        add(root,text("SPATIAL AUDIO LAB  /  V0.6",14,ACCENT,true),4);
         add(root,text("Reproductor DSP local y detección experimental de sesiones reales de YouTube, YouTube Music y Spotify. El modo ambiente usa el micrófono solo al activarlo; no graba ni guarda audio.",16,MUTED,false),16);
         Button local=button("ABRIR REPRODUCTOR DSP"); add(root,local,20); local.setBackground(bg(ACCENT,14)); local.setTextColor(BG); local.setOnClickListener(v -> {stopService(new Intent(this,EffectsService.class)); startActivity(new Intent(this,LocalPlayerActivity.class));});
         add(root,text("Sesiones reales · permiso ADB",19,Color.WHITE,true),24);
@@ -45,8 +45,8 @@ public class MainActivity extends Activity {
         SeekBar seek=new SeekBar(this); seek.setMax(100); seek.setProgress(level); add(root,seek,4);
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onProgressChanged(SeekBar s,int p,boolean u){level=p; levelText.setText("Intensidad: "+p+"%");} public void onStartTrackingTouch(SeekBar s){} public void onStopTrackingTouch(SeekBar s){if(EffectsService.running)apply();}});
         add(root,text("NEXUS Ambient",23,Color.WHITE,true),24);
-        add(root,text("Prioriza las voces y atenúa el ruido de fondo, o elige ambiente natural. Empieza con volumen bajo. El retraso Bluetooth depende del dispositivo.",15,MUTED,false),6);
-        voiceButton=button("Activar ambiente inteligente · Voces"); add(root,voiceButton,9); voiceButton.setOnClickListener(v -> requestAmbient(true));
+        add(root,text("Refuerza las voces suaves y atenúa el ruido de fondo, o elige ambiente natural. Empieza con volumen bajo. El retraso Bluetooth depende del dispositivo.",15,MUTED,false),6);
+        voiceButton=button("Activar ambiente inteligente · Voces reforzadas"); add(root,voiceButton,9); voiceButton.setOnClickListener(v -> requestAmbient(true));
         ambientButton=button("Ambiente natural"); add(root,ambientButton,9); ambientButton.setOnClickListener(v -> requestAmbient(false));
         ambientLevelText=text("Intensidad ambiente: "+ambientLevel+"%",17,Color.WHITE,true); add(root,ambientLevelText,12);
         ambientSeek=new SeekBar(this); ambientSeek.setMax(100); ambientSeek.setProgress(ambientLevel); add(root,ambientSeek,4);
