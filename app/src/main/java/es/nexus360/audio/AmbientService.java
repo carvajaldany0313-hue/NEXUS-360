@@ -20,6 +20,8 @@ public class AmbientService extends Service {
     private AudioManager manager;
     private final Handler main=new Handler(Looper.getMainLooper());
     private volatile String failure;
+    private volatile String audioInfo="";
+    private String activeReport(){return "Activo · "+(voice?"Voces reforzadas":"Ambiente")+" · "+level+"% · micrófono del móvil"+audioInfo;}
     private final AudioDeviceCallback devices=new AudioDeviceCallback(){
         @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] removed){
             for(AudioDeviceInfo d:removed) if(headphones(d)){halt("Auriculares desconectados. Ambiente detenido.");break;}
@@ -60,7 +62,7 @@ public class AmbientService extends Service {
             running=true;
             publish("Comprobando micrófono y salida de auriculares…");
             worker=new Thread(this::stream,"NexusAmbient");worker.start();
-        }else if(report.startsWith("Activo"))publish("Activo · "+(voice?"Voces":"Ambiente")+" · "+level+"%");
+        }else if(report.startsWith("Activo"))publish(activeReport());
         return START_NOT_STICKY;
     }
     private Notification notification(){
@@ -117,10 +119,24 @@ public class AmbientService extends Service {
             if(r.getRoutedDevice().getType()!=AudioDeviceInfo.TYPE_BUILTIN_MIC)throw new IllegalStateException("No se confirmó el micrófono del móvil.");
             routeConfirmed=true;
             if(stopping || !headphones(t.getRoutedDevice()))return;
+            // Do not play microphone frames accumulated while Bluetooth was connecting.
+            int drainLimit=Math.min(100,(r.getBufferSizeInFrames()+samples.length-1)/samples.length+2);
+            for(int i=0;i<drainLimit&&!stopping;i++){
+                if(r.read(samples,0,samples.length,AudioRecord.READ_NON_BLOCKING)<=0)break;
+            }
+            int originalBuffer=t.getBufferSizeInFrames();
+            int burst=240;
+            try{burst=Math.max(120,Math.min(960,Integer.parseInt(manager.getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER))));}catch(RuntimeException ignored){}
+            int requested=Math.min(originalBuffer,Math.max(480,burst*2));
+            if(requested<originalBuffer)t.setBufferSizeInFrames(requested);
+            int underruns=t.getUnderrunCount();
+            long nextCheck=SystemClock.elapsedRealtime()+1500;
+            audioInfo=" · búfer salida "+Math.round(t.getBufferSizeInFrames()*1000f/rate)+" ms (no es latencia total)";
+            if(stopping || !headphones(t.getRoutedDevice()))return;
             t.setVolume(1f);
-            publish("Activo · "+(voice?"Voces":"Ambiente")+" · "+level+"% · micrófono del móvil");
+            publish(activeReport());
             float previous=0f,hp=0f,voiceHp=0f,voiceLow=0f,presenceLow=0f,gain=0f;
-            float noiseFloor=0.003f, gate=1f, speechMix=voice?1f:0f;
+            float noiseFloor=0.003f, gate=1f, speechMix=voice?1f:0f, speechEnvelope=0f, voiceGain=1f;
             float[] band=new float[samples.length], natural=new float[samples.length];
             while(!stopping){
                 int n=r.read(samples,0,samples.length);
@@ -146,15 +162,18 @@ public class AmbientService extends Service {
                 noiseFloor=Math.max(0.0015f,Math.min(0.035f,noiseFloor));
                 float snr=rms/Math.max(noiseFloor,0.0015f);
                 float desiredGate=0.28f+0.72f*Math.max(0f,Math.min(1f,(snr-1.25f)/2.5f));
-                // Modest speech lift with compression; never boost low-level noise automatically.
-                float speechGain=1.6f/(1f+3.0f*Math.max(0f,rms-0.045f));
+                // Up to 3.9 dB more speech gain than v0.5 at the same slider setting.
+                // Use a fast attack and slower release to soften louder syllables.
+                speechEnvelope+=(rms>speechEnvelope?0.35f:0.035f)*(rms-speechEnvelope);
+                float speechGain=2.5f/(1f+8.0f*Math.max(0f,speechEnvelope-0.025f));
                 float target=level/100f*0.65f;
                 float mixTarget=voice?1f:0f;
                 for(int i=0;i<n;i++){
                     gate+=(desiredGate>gate?0.015f:0.00035f)*(desiredGate-gate);
                     speechMix+=0.002f*(mixTarget-speechMix);
                     gain+=0.002f*(target-gain);
-                    float y=(natural[i]*(1f-speechMix)+band[i]*gate*speechGain*speechMix)*gain;
+                    voiceGain+=0.004f*(speechGain-voiceGain);
+                    float y=(natural[i]*(1f-speechMix)+band[i]*gate*voiceGain*speechMix)*gain;
                     // Retain original digital peak ceiling and a smooth knee.
                     float abs=Math.abs(y);
                     if(abs>0.18f)y=Math.copySign(0.18f+0.07f*(1f-(float)Math.exp(-(abs-0.18f)/0.07f)),y);
@@ -167,6 +186,18 @@ public class AmbientService extends Service {
                     int written=t.write(samples,offset,n-offset);
                     if(written<=0&&!stopping)throw new IllegalStateException("Reproducción interrumpida ("+written+").");
                     if(written>0)offset+=written;
+                }
+                // Restore some buffer only if Android reports playback starvation.
+                if(SystemClock.elapsedRealtime()>=nextCheck){
+                    nextCheck=SystemClock.elapsedRealtime()+1500;
+                    int count=t.getUnderrunCount();
+                    int current=t.getBufferSizeInFrames();
+                    if(count>underruns && current<originalBuffer){
+                        t.setBufferSizeInFrames(Math.min(originalBuffer,current+burst));
+                        audioInfo=" · búfer salida "+Math.round(t.getBufferSizeInFrames()*1000f/rate)+" ms (no es latencia total)";
+                        publish(activeReport());
+                    }
+                    underruns=count;
                 }
             }
         }catch(RuntimeException e){if(!stopping)failure="Ambiente detenido: "+(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage());}
