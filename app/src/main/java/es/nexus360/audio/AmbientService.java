@@ -11,7 +11,7 @@ public class AmbientService extends Service {
     static volatile String report="Ambiente desactivado.";
     static volatile boolean running=false;
     static volatile int level=25;
-    static volatile boolean voice=false;
+    static volatile boolean voice=true;
     private static final String CHANNEL="nexus_ambient";
     private volatile boolean stopping, routeConfirmed;
     private volatile AudioRecord recorder;
@@ -51,7 +51,7 @@ public class AmbientService extends Service {
         if(intent==null || STOP.equals(intent.getAction())){halt("Ambiente desactivado.");return START_NOT_STICKY;}
         if(stopping)return START_NOT_STICKY;
         level=Math.max(0,Math.min(100,intent.getIntExtra(LEVEL,25)));
-        voice=intent.getBooleanExtra(VOICE,false);
+        voice=intent.getBooleanExtra(VOICE,true);
         try{
             if(Build.VERSION.SDK_INT>=29)startForeground(361,notification(),ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
             else startForeground(361,notification());
@@ -91,10 +91,10 @@ public class AmbientService extends Service {
             if(rb<=0||tb<=0)throw new IllegalStateException("Formato de audio no compatible.");
             r=new AudioRecord.Builder().setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
                 .setAudioFormat(new AudioFormat.Builder().setSampleRate(rate).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_IN_MONO).build())
-                .setBufferSizeInBytes(Math.max(rb,3840)).build();
+                .setBufferSizeInBytes(Math.max(rb,1920)).build();
             t=new AudioTrack.Builder().setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
                 .setAudioFormat(new AudioFormat.Builder().setSampleRate(rate).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
-                .setBufferSizeInBytes(Math.max(tb,3840)).setTransferMode(AudioTrack.MODE_STREAM).build();
+                .setBufferSizeInBytes(Math.max(tb,1920)).setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY).setTransferMode(AudioTrack.MODE_STREAM).build();
             recorder=r;player=t;
             if(r.getState()!=AudioRecord.STATE_INITIALIZED||t.getState()!=AudioTrack.STATE_INITIALIZED)throw new IllegalStateException("No se pudo inicializar audio.");
             if(!r.setPreferredDevice(mic)||!t.setPreferredDevice(out))throw new IllegalStateException("Android rechazó la ruta de audio.");
@@ -107,7 +107,7 @@ public class AmbientService extends Service {
             r.startRecording();
             if(r.getRecordingState()!=AudioRecord.RECORDSTATE_RECORDING)throw new IllegalStateException("El micrófono no inició.");
             t.play();
-            short[] samples=new short[480], silence=new short[480];
+            short[] samples=new short[240], silence=new short[240];
             long deadline=SystemClock.elapsedRealtime()+1500;
             while(!stopping && (!headphones(t.getRoutedDevice())||r.getRoutedDevice()==null)){
                 if(SystemClock.elapsedRealtime()>deadline)throw new IllegalStateException("No se confirmó la ruta de audio.");
@@ -119,7 +119,9 @@ public class AmbientService extends Service {
             if(stopping || !headphones(t.getRoutedDevice()))return;
             t.setVolume(1f);
             publish("Activo · "+(voice?"Voces":"Ambiente")+" · "+level+"% · micrófono del móvil");
-            float previous=0f,hp=0f,low=0f,gain=0f;
+            float previous=0f,hp=0f,voiceHp=0f,voiceLow=0f,presenceLow=0f,gain=0f;
+            float noiseFloor=0.003f, gate=1f, speechMix=voice?1f:0f;
+            float[] band=new float[samples.length], natural=new float[samples.length];
             while(!stopping){
                 int n=r.read(samples,0,samples.length);
                 if(stopping)break;
@@ -127,21 +129,45 @@ public class AmbientService extends Service {
                 AudioDeviceInfo in=r.getRoutedDevice();
                 if(!headphones(t.getRoutedDevice())||in==null||in.getType()!=AudioDeviceInfo.TYPE_BUILTIN_MIC)
                     throw new IllegalStateException("Ruta de audio modificada.");
-                float target=level/100f*0.65f;
-                boolean speech=voice;
+                // Continuous filters and a slowly adapting noise estimate; no sample-by-sample gate.
+                float energy=0f;
                 for(int i=0;i<n;i++){
                     float x=samples[i]/32768f;
-                    hp=(speech?0.98f:0.995f)*(hp+x-previous);previous=x;
-                    low+=0.36f*(hp-low);
-                    float y=speech?low:hp;
-                    if(speech && Math.abs(y)<0.004f)y*=0.35f;
+                    hp=0.995f*(hp+x-previous);
+                    voiceHp=0.978f*(voiceHp+x-previous);previous=x;
+                    voiceLow+=0.445f*(voiceHp-voiceLow);
+                    presenceLow+=0.151f*(voiceLow-presenceLow);
+                    float v=voiceLow+0.65f*(voiceLow-presenceLow);
+                    band[i]=v; natural[i]=hp; energy+=v*v;
+                }
+                float rms=(float)Math.sqrt(energy/n);
+                if(rms<noiseFloor)noiseFloor+=0.025f*(rms-noiseFloor);
+                else if(rms<noiseFloor*2.0f)noiseFloor+=0.0015f*(rms-noiseFloor);
+                noiseFloor=Math.max(0.0015f,Math.min(0.035f,noiseFloor));
+                float snr=rms/Math.max(noiseFloor,0.0015f);
+                float desiredGate=0.28f+0.72f*Math.max(0f,Math.min(1f,(snr-1.25f)/2.5f));
+                // Modest speech lift with compression; never boost low-level noise automatically.
+                float speechGain=1.6f/(1f+3.0f*Math.max(0f,rms-0.045f));
+                float target=level/100f*0.65f;
+                float mixTarget=voice?1f:0f;
+                for(int i=0;i<n;i++){
+                    gate+=(desiredGate>gate?0.015f:0.00035f)*(desiredGate-gate);
+                    speechMix+=0.002f*(mixTarget-speechMix);
                     gain+=0.002f*(target-gain);
-                    y=Math.max(-0.25f,Math.min(0.25f,y*gain));
+                    float y=(natural[i]*(1f-speechMix)+band[i]*gate*speechGain*speechMix)*gain;
+                    // Retain original digital peak ceiling and a smooth knee.
+                    float abs=Math.abs(y);
+                    if(abs>0.18f)y=Math.copySign(0.18f+0.07f*(1f-(float)Math.exp(-(abs-0.18f)/0.07f)),y);
+                    y=Math.max(-0.25f,Math.min(0.25f,y));
                     samples[i]=(short)(y*32767f);
                 }
                 if(stopping)break;
-                int written=t.write(samples,0,n);
-                if(written<0&&!stopping)throw new IllegalStateException("Reproducción interrumpida ("+written+").");
+                int offset=0;
+                while(offset<n&&!stopping){
+                    int written=t.write(samples,offset,n-offset);
+                    if(written<=0&&!stopping)throw new IllegalStateException("Reproducción interrumpida ("+written+").");
+                    if(written>0)offset+=written;
+                }
             }
         }catch(RuntimeException e){if(!stopping)failure="Ambiente detenido: "+(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage());}
         finally{
