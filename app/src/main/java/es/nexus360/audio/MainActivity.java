@@ -31,10 +31,10 @@ public class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this); scroll.setFillViewport(true); scroll.setBackgroundColor(BG);
         LinearLayout root = new LinearLayout(this); root.setOrientation(1); root.setPadding(dp(20),dp(40),dp(20),dp(32)); scroll.addView(root); setContentView(scroll);
         add(root,text("NEXUS 360",34,Color.WHITE,true),0);
-        add(root,text("SPATIAL AUDIO LAB  /  V0.2",14,ACCENT,true),4);
-        add(root,text("Reproductor DSP local y prueba de efectos externos. No captura ni descarga audio.",16,MUTED,false),16);
-        Button local=button("ABRIR REPRODUCTOR DSP · NUEVO"); add(root,local,20); local.setBackground(bg(ACCENT,14)); local.setTextColor(BG); local.setOnClickListener(v -> {stopService(new Intent(this,EffectsService.class)); startActivity(new Intent(this,LocalPlayerActivity.class));});
-        add(root,text("Efectos externos · experimental",19,Color.WHITE,true),24);
+        add(root,text("SPATIAL AUDIO LAB  /  V0.3",14,ACCENT,true),4);
+        add(root,text("Reproductor DSP local y detección experimental de sesiones reales de YouTube, YouTube Music y Spotify. No captura ni descarga audio.",16,MUTED,false),16);
+        Button local=button("ABRIR REPRODUCTOR DSP"); add(root,local,20); local.setBackground(bg(ACCENT,14)); local.setTextColor(BG); local.setOnClickListener(v -> {stopService(new Intent(this,EffectsService.class)); startActivity(new Intent(this,LocalPlayerActivity.class));});
+        add(root,text("Sesiones reales · permiso ADB",19,Color.WHITE,true),24);
         String[] names={"Audio original · A/B", "360 virtual", "Ultra Bass", "360 + Bass"};
         for(int i=0;i<4;i++){ final int m=i; modes[i]=button(names[i]); add(root,modes[i],9); modes[i].setOnClickListener(v -> {selected=m; apply();}); }
         levelText=text("Intensidad: 50%",17,Color.WHITE,true); add(root,levelText,20);
@@ -45,7 +45,7 @@ public class MainActivity extends Activity {
         Button yt=button("Abrir YouTube"); add(root,yt,16); yt.setOnClickListener(v -> {try {startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://www.youtube.com/")));}catch(ActivityNotFoundException e){Toast.makeText(this,"Abre YouTube manualmente",Toast.LENGTH_LONG).show();}});
         Button copy=button("Copiar diagnóstico"); add(root,copy,9); copy.setOnClickListener(v -> {((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("NEXUS 360",status.getText())); Toast.makeText(this,"Diagnóstico copiado",Toast.LENGTH_SHORT).show();});
         Button stop=button("Detener y liberar efectos"); add(root,stop,9); stop.setOnClickListener(v -> {stopService(new Intent(this,EffectsService.class)); selected=0; refresh();});
-        add(root,text("Prueba A/B: reproduce una canción a volumen moderado, alterna Audio original y 360 virtual, y escucha el mismo fragmento. Si no cambia, la ruta global no funciona en esa configuración.",15,MUTED,false),20);
+        add(root,text("Activa un modo y abre YouTube. Compara Original y 360 + Bass desde la notificación de NEXUS, sin interrumpir la reproducción. Permiso: adb shell pm grant es.nexus360.audio android.permission.DUMP",15,MUTED,false),20);
         if(Build.VERSION.SDK_INT>=33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},10);
         refresh();
     }
@@ -59,7 +59,7 @@ public class MainActivity extends Activity {
         if(Build.VERSION.SDK_INT>=32){try{Spatializer sp=getSystemService(AudioManager.class).getSpatializer();s+="\nAudio espacial del sistema: "+(sp.isAvailable()?"disponible":"no disponible")+", "+(sp.isEnabled()?"habilitado":"deshabilitado");}catch(RuntimeException ignored){s+="\nAudio espacial: no consultable";}}
         return s;
     }
-    private void refresh(){ if(status==null)return; status.setText(platform()+"\n\n"+EffectsService.report); for(int i=0;i<4;i++){boolean active=EffectsService.running&&selected==i;modes[i].setBackground(bg(active?ACCENT:CARD,14));modes[i].setTextColor(active?BG:Color.WHITE);} }
+    private void refresh(){ if(status==null)return; status.setText(platform()+"\n\n"+EffectsService.report); for(int i=0;i<4;i++){boolean active=EffectsService.running&&EffectsService.activeMode==i;modes[i].setBackground(bg(active?ACCENT:CARD,14));modes[i].setTextColor(active?BG:Color.WHITE);} }
     @Override protected void onStart(){super.onStart(); if(Build.VERSION.SDK_INT>=33)registerReceiver(receiver,new IntentFilter(EffectsService.REPORT),Context.RECEIVER_NOT_EXPORTED);else registerReceiver(receiver,new IntentFilter(EffectsService.REPORT)); refresh();}
     @Override protected void onStop(){unregisterReceiver(receiver);super.onStop();}
     @Override protected void onResume(){super.onResume();refresh();}
