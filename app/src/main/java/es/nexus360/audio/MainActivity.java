@@ -31,9 +31,10 @@ public class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this); scroll.setFillViewport(true); scroll.setBackgroundColor(BG);
         LinearLayout root = new LinearLayout(this); root.setOrientation(1); root.setPadding(dp(20),dp(40),dp(20),dp(32)); scroll.addView(root); setContentView(scroll);
         add(root,text("NEXUS 360",34,Color.WHITE,true),0);
-        add(root,text("SPATIAL AUDIO LAB  /  V0.1",14,ACCENT,true),4);
-        add(root,text("Prueba de efectos de Android con auriculares Bluetooth. No captura ni descarga audio.",16,MUTED,false),16);
-        add(root,text("Selecciona un modo",19,Color.WHITE,true),24);
+        add(root,text("SPATIAL AUDIO LAB  /  V0.2",14,ACCENT,true),4);
+        add(root,text("Reproductor DSP local y prueba de efectos externos. No captura ni descarga audio.",16,MUTED,false),16);
+        Button local=button("ABRIR REPRODUCTOR DSP · NUEVO"); add(root,local,20); local.setBackground(bg(ACCENT,14)); local.setTextColor(BG); local.setOnClickListener(v -> {stopService(new Intent(this,EffectsService.class)); startActivity(new Intent(this,LocalPlayerActivity.class));});
+        add(root,text("Efectos externos · experimental",19,Color.WHITE,true),24);
         String[] names={"Audio original · A/B", "360 virtual", "Ultra Bass", "360 + Bass"};
         for(int i=0;i<4;i++){ final int m=i; modes[i]=button(names[i]); add(root,modes[i],9); modes[i].setOnClickListener(v -> {selected=m; apply();}); }
         levelText=text("Intensidad: 50%",17,Color.WHITE,true); add(root,levelText,20);
